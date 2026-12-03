@@ -4,8 +4,9 @@
 <body><script>
 (async () => {
   const user = await guard(), m = shell('dashboard'), accs = (await api('/accounts')).accounts, nf = L === 'fa' ? 'fa-IR' : 'en-US';
+  const grps = [...new Set(accs.map(a => grp(a.currency)))], g0 = grps.includes(grp(CUR)) ? grp(CUR) : grps[0], gLabel = g => curName(g === 'IR' ? CUR : g);   // one view per currency: they are never added together
   m.innerHTML = `<header class="page-h in"><div><p class="muted">${t('welcome')} · ${fmtDate(todayISO())}</p><h1>${esc(user.name)}</h1></div>
-      <div class="actions"><button id="hide" class="btn btn-icon" aria-label="Hide amounts">${ico('eye')}</button><select id="acc" class="input sel">${accOptions(accs, true)}</select><button id="add" class="btn btn-grad hm">${ico('plus')}${t('add_btn')}</button></div></header>
+      <div class="actions"><button id="hide" class="btn btn-icon" aria-label="Hide amounts">${ico('eye')}</button><select id="cg" class="input sel" aria-label="${t('currency')}" style="${grps.length > 1 ? '' : 'display:none'}">${grps.map(g => `<option value="${g}" ${g === g0 ? 'selected' : ''}>${gLabel(g)}</option>`).join('')}</select><select id="acc" class="input sel">${accOptions(accs.filter(a => grp(a.currency) === g0), true)}</select><button id="add" class="btn btn-grad hm">${ico('plus')}${t('add_btn')}</button></div></header>
     <section class="hero in" style="--i:1"><div style="position:relative"><p class="muted" style="margin:0">${t('balance')}</p><p class="big" id="bal">…</p></div><div dir="ltr" id="sp" style="position:relative"></div></section>
     <div id="alerts" class="alerts"></div><div id="strip" class="strip"></div><div id="onb"></div>
     <div id="kpi" class="grid3"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>
@@ -16,7 +17,7 @@
   Chart.defaults.color = THEME === 'light' ? '#646B7E' : '#9696A6'; Chart.defaults.borderColor = THEME === 'light' ? '#E9EBF2' : 'rgba(255,255,255,.06)'; Chart.defaults.font.family = L === 'fa' ? 'Vazirmatn' : 'Inter';
   let c1, c2;
   async function load() {
-    const acc = document.getElementById('acc').value, s = await api('/reports/summary' + (acc ? '?account=' + acc : ''));
+    const acc = document.getElementById('acc').value, gs = document.getElementById('cg').value, s = await api('/reports/summary?' + (acc ? 'account=' + acc : 'group=' + gs));
     countTo(document.getElementById('bal'), s.balance, v => money(Math.round(v), s.currency));
     const nets = s.trend.map(r => r.income - r.expense); let run = s.balance - nets.reduce((a, b) => a + b, 0);
     document.getElementById('sp').innerHTML = spark(nets.map(n => (run += n)));
@@ -42,17 +43,18 @@
     c2 = new Chart('c2', { type: 'doughnut', data: { labels: s.categories.map(c => catName(c.category)), datasets: [{ data: s.categories.map(c => c.total), borderWidth: 0, borderRadius: 6, spacing: 3, hoverOffset: 10,
       backgroundColor: ['#6366F1','#0EA5E9','#10B981','#F59E0B','#F43F5E','#8B5CF6','#14B8A6','#EC4899','#A78BFA','#94A3B8'] }] },
       options: { animation: { animateRotate: true, animateScale: true, duration: 1600, easing: 'easeOutQuart' }, maintainAspectRatio: false, cutout: '72%', plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8, padding: 12 } }, tooltip: { callbacks: { label: c => ' ' + money(c.parsed, s.currency) } } } } });
-    const { transactions } = await api('/transactions?limit=8' + (acc ? '&account=' + acc : ''));
+    const { transactions } = await api('/transactions?limit=8' + (acc ? '&account=' + acc : '&group=' + gs));
     document.getElementById('rec').innerHTML = transactions.map(r => txRow(r)).join('') || `<tr><td colspan="4" class="muted" style="text-align:center;padding:2rem">${t('empty')}</td></tr>`;
     stagger('rec');
-    document.getElementById('onb').innerHTML = !transactions.length && !acc ? `<div class="glass card in" style="margin-top:1rem"><h2>${t('onb_t')}</h2><div class="onb"><div class="st done"><i>✓</i>${t('onb1')}</div><button class="st" id="o2"><i>2</i>${t('onb2')}</button><button class="st" id="o3"><i>3</i>${t('onb3')}</button></div></div>` : '';
+    document.getElementById('onb').innerHTML = !transactions.length && !acc && grps.length < 2 ? `<div class="glass card in" style="margin-top:1rem"><h2>${t('onb_t')}</h2><div class="onb"><div class="st done"><i>✓</i>${t('onb1')}</div><button class="st" id="o2"><i>2</i>${t('onb2')}</button><button class="st" id="o3"><i>3</i>${t('onb3')}</button></div></div>` : '';
     const o2 = document.getElementById('o2'); if (o2) { o2.onclick = () => txModal(null, load); document.getElementById('o3').onclick = settingsModal; }
   }
   window.refresh = load;
   document.getElementById('add').onclick = () => txModal(null, load);
-  document.getElementById('acc').onchange = load;
+  const cg = document.getElementById('cg'), sel = document.getElementById('acc'), fillAcc = () => { sel.innerHTML = accOptions(accs.filter(a => grp(a.currency) === cg.value), true); };
+  sel.onchange = load; cg.onchange = () => { fillAcc(); load(); };
   document.getElementById('hide').onclick = () => setPref('hide', !PREF.hide);
-  document.getElementById('strip').onclick = e => { const b = e.target.closest('[data-a]'); if (b) { const sl = document.getElementById('acc'); sl.value = sl.value == b.dataset.a ? '' : b.dataset.a; load(); } };
-  load();
+  document.getElementById('strip').onclick = e => { const b = e.target.closest('[data-a]'); if (b) { const ac = accs.find(a => a.id == b.dataset.a); if (cg.value !== grp(ac.currency)) { cg.value = grp(ac.currency); fillAcc(); } sel.value = sel.value == b.dataset.a ? '' : b.dataset.a; load(); } };
+  load(); setTimeout(whatsNew, 600);
 })();
 </script></body></html>

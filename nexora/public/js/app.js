@@ -102,10 +102,20 @@ function toast(msg, act) {
   document.body.append(e); const ms = act ? 5200 : 2400; setTimeout(() => e.classList.add('out'), ms); setTimeout(() => e.remove(), ms + 350);
 }
 
-/* Currency: Toman and Rial (1 Toman = 10 Rial) */
-const CURS = { IRT: ['Toman', 'تومان'], IRR: ['Rial', 'ریال'] };
-const curName = (c, l = L) => CURS[c][l === 'fa' ? 1 : 0];
-const conv = (v, from, to) => from === to ? v : from === 'IRT' ? v * 10 : v / 10;
+/* Currencies. Toman and Rial convert into each other (1 Toman = 10 Rial). Every other currency is kept completely separate:
+   it is never converted and never mixed into another currency's totals. */
+const CURS = { IRT: ['Toman', 'تومان'], IRR: ['Rial', 'ریال'],
+  USD: ['US Dollar', 'دلار آمریکا'], EUR: ['Euro', 'یورو'], GBP: ['British Pound', 'پوند انگلیس'], AED: ['UAE Dirham', 'درهم امارات'], TRY: ['Turkish Lira', 'لیر ترکیه'],
+  CAD: ['Canadian Dollar', 'دلار کانادا'], AUD: ['Australian Dollar', 'دلار استرالیا'], CHF: ['Swiss Franc', 'فرانک سوئیس'], CNY: ['Chinese Yuan', 'یوان چین'], JPY: ['Japanese Yen', 'ین ژاپن'],
+  KRW: ['South Korean Won', 'وون کره جنوبی'], INR: ['Indian Rupee', 'روپیه هند'], PKR: ['Pakistani Rupee', 'روپیه پاکستان'], RUB: ['Russian Ruble', 'روبل روسیه'],
+  SAR: ['Saudi Riyal', 'ریال عربستان'], QAR: ['Qatari Riyal', 'ریال قطر'], OMR: ['Omani Rial', 'ریال عمان'], KWD: ['Kuwaiti Dinar', 'دینار کویت'], BHD: ['Bahraini Dinar', 'دینار بحرین'],
+  IQD: ['Iraqi Dinar', 'دینار عراق'], AFN: ['Afghan Afghani', 'افغانی'], EGP: ['Egyptian Pound', 'پوند مصر'], SEK: ['Swedish Krona', 'کرون سوئد'], NOK: ['Norwegian Krone', 'کرون نروژ'],
+  DKK: ['Danish Krone', 'کرون دانمارک'], SGD: ['Singapore Dollar', 'دلار سنگاپور'], MYR: ['Malaysian Ringgit', 'رینگیت مالزی'], THB: ['Thai Baht', 'بات تایلند'],
+  AMD: ['Armenian Dram', 'درام ارمنستان'], GEL: ['Georgian Lari', 'لاری گرجستان'], AZN: ['Azerbaijani Manat', 'منات آذربایجان'] };
+const grp = c => c === 'IRT' || c === 'IRR' ? 'IR' : c;   // same group = may be converted into each other; different groups never are
+const curName = (c, l = L) => (CURS[c] || [c, c])[l === 'fa' ? 1 : 0];
+const conv = (v, from, to) => from === to ? v : grp(from) !== grp(to) ? 0 : from === 'IRT' ? v * 10 : v / 10;
+const curOptions = sel => Object.keys(CURS).map(c => `<option value="${c}" ${c === sel ? 'selected' : ''}>${curName(c)}${grp(c) === 'IR' ? '' : ' · ' + c}</option>`).join('');
 const money = (n, c = CUR, l = L) => (PREF.hide ? '••••' : new Intl.NumberFormat(l === 'fa' ? 'fa-IR' : 'en-US', { maximumFractionDigits: 2 }).format(n || 0)) + ' ' + curName(c, l);   // PREF.hide = privacy mode
 
 /* Jalali (Persian) calendar via the browser's built-in Intl; dates are always stored as Gregorian YYYY-MM-DD */
@@ -149,6 +159,18 @@ const DB = { get: k => { try { return JSON.parse(localStorage.getItem('nexora:' 
 const fail = (error, field) => { throw Object.assign(new Error(error), { field }); };
 const nid = () => Date.now() * 1000 + Math.floor(Math.random() * 1000);
 const RE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+/* Custom categories: the person's own, stored per user and merged into the built-in lists (kept just before "Other") */
+function loadCustomCats() {
+  [EXP_CATS, INC_CATS].forEach(arr => { for (let i = arr.length - 1; i >= 0; i--) if (arr[i].startsWith('c_')) arr.splice(i, 1); });
+  Object.keys(CAT).filter(k => k.startsWith('c_')).forEach(k => delete CAT[k]);
+  const uid = DB.get('session');
+  (DB.get('cats') || []).filter(c => c.user_id === uid).forEach(c => {
+    CAT[c.id] = [c.name, c.name]; const arr = c.type === 'income' ? INC_CATS : EXP_CATS, i = arr.indexOf(c.type === 'income' ? 'other_in' : 'other');
+    arr.splice(i < 0 ? arr.length : i, 0, c.id);
+  });
+}
+const catExists = (name, type, except) => (type === 'income' ? INC_CATS : EXP_CATS).some(c => c !== except && (CAT[c] || []).some(n => String(n).trim().toLowerCase() === name.toLowerCase()));
+loadCustomCats();
 // Passwords are never stored in plain text: PBKDF2 (150k rounds) with a random salt
 async function hashPw(pw, salt) {
   const enc = new TextEncoder(), key = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
@@ -157,7 +179,7 @@ async function hashPw(pw, salt) {
 }
 function filterTx(list, f, A) {
   const q = (f.q || '').toLowerCase();
-  return list.filter(x => (!f.type || x.type === f.type) && (!f.category || x.category === f.category) && (!f.account || x.account_id == f.account) && (!f.from || x.date >= f.from) && (!f.to || x.date <= f.to) && (!q || (x.description || '').toLowerCase().includes(q)))
+  return list.filter(x => (!f.type || x.type === f.type) && (!f.category || x.category === f.category) && (!f.account || x.account_id == f.account) && (!f.group || grp((A[x.account_id] || { currency: 'IRT' }).currency) === f.group) && (!f.from || x.date >= f.from) && (!f.to || x.date <= f.to) && (!q || (x.description || '').toLowerCase().includes(q)))
     .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
     .map(({ user_id, ...r }) => ({ ...r, account: (A[r.account_id] || {}).name, currency: (A[r.account_id] || { currency: 'IRT' }).currency }));
 }
@@ -166,8 +188,9 @@ function cleanTx(b, A) {
   if (!['income', 'expense'].includes(b.type) || !(amount > 0) || amount > 1e15 || !b.category || !RE_DATE.test(b.date || '') || !A[b.account_id]) fail('invalid');
   return { type: b.type, account_id: +b.account_id, amount: Math.round(amount * 100) / 100, category: String(b.category).slice(0, 40), description: String(b.description || '').trim().slice(0, 200), date: b.date };
 }
-function summarize(rows, accs, accId) {
-  const A = Object.fromEntries(accs.map(a => [a.id, a])), cur = accId ? A[accId].currency : CUR, J = CAL === 'jalali';
+function summarize(rows, accs, accId, grpSel) {   // totals for ONE currency group only: nothing from other currencies is ever added in
+  const A = Object.fromEntries(accs.map(a => [a.id, a])), g0 = accId ? grp(A[accId].currency) : (grpSel || grp(CUR)), cur = accId ? A[accId].currency : (g0 === 'IR' ? CUR : g0), J = CAL === 'jalali';
+  rows = rows.filter(x => grp((A[x.account_id] || { currency: 'IRT' }).currency) === g0);
   const v = x => conv(x.amount, (A[x.account_id] || { currency: 'IRT' }).currency, cur);
   const sum = l => ({ income: l.filter(x => x.type === 'income').reduce((a, x) => a + v(x), 0), expense: l.filter(x => x.type === 'expense').reduce((a, x) => a + v(x), 0) });
   const key = (y, m) => y + '-' + String(m).padStart(2, '0'), mk = iso => { if (!J) return iso.slice(0, 7); const j = toJ(iso); return key(j[0], j[1]); };
@@ -176,7 +199,7 @@ function summarize(rows, accs, accId) {
   const lab = ([y, m]) => J ? JM[L][m - 1] : new Date(y, m - 1, 1).toLocaleDateString(L === 'fa' ? 'fa-u-ca-gregory' : 'en-US', { month: 'short' });
   const ks = rows.filter(x => x.category !== 'transfer').map(x => [x, mk(x.date)]), inM = k => ks.filter(r => r[1] === k).map(r => r[0]), now = key(cy, cm), all = sum(rows), cats = {};
   inM(now).filter(x => x.type === 'expense').forEach(x => cats[x.category] = (cats[x.category] || 0) + v(x));
-  return { currency: cur, balance: all.income - all.expense, month: sum(inM(now)), trend: months.map(mm => ({ label: lab(mm), ...sum(inM(key(...mm))) })),
+  return { currency: cur, group: g0, balance: all.income - all.expense, month: sum(inM(now)), trend: months.map(mm => ({ label: lab(mm), ...sum(inM(key(...mm))) })),
     categories: Object.entries(cats).map(([category, total]) => ({ category, total })).sort((a, b) => b.total - a.total) };
 }
 async function api(path, opt = {}) {
@@ -213,7 +236,7 @@ async function api(path, opt = {}) {
   if (p === '/accounts' && m === 'GET') return { accounts: accs };
   if (p === '/accounts' && m === 'POST') {
     const name = String(b.name || '').trim().slice(0, 40); if (!name) fail('acc_name'); if (!CURS[b.currency]) fail('invalid');
-    saveAcc([...accs, { id: nid(), user_id: me.id, name, currency: b.currency }]); return { ok: true };
+    const id0 = nid(); saveAcc([...accs, { id: id0, user_id: me.id, name, currency: b.currency }]); return { ok: true, id: id0 };
   }
   if (aid && m === 'PUT') { const name = String(b.name || '').trim().slice(0, 40); if (!name || !A[aid]) fail('acc_name'); saveAcc(accs.map(a => a.id == aid ? { ...a, name } : a)); return { ok: true }; }
   if (aid && m === 'DELETE') {
@@ -224,15 +247,26 @@ async function api(path, opt = {}) {
   if (p === '/transfers' && m === 'POST') {
     const f = A[b.from], to = A[b.to], amt = Number(b.amount), fee = Number(b.fee || 0);
     if (!f || !to || f.id === to.id) fail('same_account'); if (!(amt > 0) || !(fee >= 0) || !RE_DATE.test(b.date || '')) fail('invalid');
-    const tid = nid(), got = Math.round(conv(amt, f.currency, to.currency) * 100) / 100, base = { user_id: me.id, category: 'transfer', date: b.date, transfer_id: tid };
+    const manual = grp(f.currency) !== grp(to.currency); if (manual && !(Number(b.got) > 0)) fail('invalid');
+    const tid = nid(), got = Math.round((manual ? Number(b.got) : conv(amt, f.currency, to.currency)) * 100) / 100, base = { user_id: me.id, category: 'transfer', date: b.date, transfer_id: tid };
     const legs = [{ id: nid(), ...base, type: 'expense', account_id: f.id, amount: amt, description: '→ ' + to.name }, { id: nid() + 1, ...base, type: 'income', account_id: to.id, amount: got, description: '← ' + f.name }];
     if (fee > 0) legs.push({ id: nid() + 2, user_id: me.id, type: 'expense', account_id: f.id, amount: fee, category: 'fees', description: '→ ' + to.name, date: b.date, transfer_id: tid });
     DB.set('tx', [...all, ...legs]); return { ok: true };
   }
   // Budgets: one monthly limit per expense category
   const budgets = (DB.get('bud') || []).filter(x => x.user_id === me.id), mkey = iso => { if (CAL !== 'jalali') return iso.slice(0, 7); const q = toJ(iso); return q[0] + '-' + String(q[1]).padStart(2, '0'); };
+  // Custom categories
+  const myCats = (DB.get('cats') || []).filter(c => c.user_id === me.id), saveCats = l => { DB.set('cats', [...(DB.get('cats') || []).filter(c => c.user_id !== me.id), ...l]); loadCustomCats(); };
+  const cm = p.match(/^\/categories\/(c_\d+)$/) || [], cname = v => String(v || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+  if (p === '/categories' && m === 'GET') return { categories: myCats.map(({ user_id, ...c }) => c) };
+  if (p === '/categories' && m === 'POST') { const name = cname(b.name), type = b.type;
+    if (!name) fail('cat_name'); if (!['expense', 'income'].includes(type)) fail('invalid'); if (catExists(name, type)) fail('cat_exists');
+    const id = 'c_' + nid(); saveCats([...myCats, { id, user_id: me.id, type, name }]); return { ok: true, id }; }
+  if (cm[1] && m === 'PUT') { const c0 = myCats.find(c => c.id === cm[1]), name = cname(b.name); if (!c0) fail('not_found'); if (!name) fail('cat_name'); if (catExists(name, c0.type, c0.id)) fail('cat_exists');
+    saveCats(myCats.map(c => c.id === c0.id ? { ...c, name } : c)); return { ok: true }; }
+  if (cm[1] && m === 'DELETE') { if (mine.some(x => x.category === cm[1]) || budgets.some(x => x.category === cm[1])) fail('cat_in_use'); saveCats(myCats.filter(c => c.id !== cm[1])); return { ok: true }; }
   if (p === '/budgets' && m === 'GET') { const nowK = mkey(todayISO());
-    return { budgets: budgets.map(({ user_id, ...x }) => ({ ...x, spent: mine.filter(r => r.type === 'expense' && r.category === x.category && mkey(r.date) === nowK).reduce((s, r) => s + conv(r.amount, (A[r.account_id] || { currency: 'IRT' }).currency, x.currency), 0) })) }; }
+    return { budgets: budgets.map(({ user_id, ...x }) => ({ ...x, spent: mine.filter(r => r.type === 'expense' && r.category === x.category && mkey(r.date) === nowK && grp((A[r.account_id] || { currency: 'IRT' }).currency) === grp(x.currency)).reduce((s, r) => s + conv(r.amount, (A[r.account_id] || { currency: 'IRT' }).currency, x.currency), 0) })) }; }
   if (p === '/budgets' && m === 'POST') { const lim = Number(b.limit); if (!CAT[b.category] || !(lim > 0) || !CURS[b.currency]) fail('invalid');
     DB.set('bud', [...(DB.get('bud') || []).filter(x => !(x.user_id === me.id && x.category === b.category)), { id: nid(), user_id: me.id, category: b.category, limit: lim, currency: b.currency }]); return { ok: true }; }
   const bid = (p.match(/^\/budgets\/(\d+)$/) || [])[1];
@@ -252,16 +286,17 @@ async function api(path, opt = {}) {
   const id = (p.match(/^\/transactions\/(\d+)$/) || [])[1];
   if (id && m === 'PUT') { const v = cleanTx(b, A), c0 = mine.find(x => x.id == id); if (!c0 || c0.transfer_id) fail(c0 ? 'invalid' : 'not_found'); DB.set('tx', all.map(x => x.id == id && x.user_id === me.id ? { ...x, ...v } : x)); return { ok: true }; }
   if (id && m === 'DELETE') { const c0 = mine.find(x => x.id == id); DB.set('tx', all.filter(x => !(x.user_id === me.id && (x.id == id || (c0 && c0.transfer_id && x.transfer_id === c0.transfer_id))))); return { ok: true }; }   // deleting a transfer removes both sides
-  if (p === '/reports/summary') return { ...summarize(Q.account ? mine.filter(x => x.account_id == Q.account) : mine, accs, Q.account || null),
+  if (p === '/reports/summary') return { ...summarize(Q.account ? mine.filter(x => x.account_id == Q.account) : mine, accs, Q.account || null, Q.group),
     accounts: accs.map(a => ({ id: a.id, name: a.name, currency: a.currency, balance: mine.filter(x => x.account_id === a.id).reduce((s, x) => s + (x.type === 'income' ? x.amount : -x.amount), 0) })) };
   // Backup / restore (accounts + transactions only; never passwords)
-  if (p === '/backup') return { app: 'nexora', version: 1, exported: todayISO(), accounts: accs.map(({ user_id, ...a }) => a), transactions: mine.map(({ user_id, ...r }) => r), budgets: budgets.map(({ user_id, ...x }) => x), goals: goals.map(({ user_id, ...x }) => x) };
+  if (p === '/backup') return { app: 'nexora', version: 1, exported: todayISO(), accounts: accs.map(({ user_id, ...a }) => a), transactions: mine.map(({ user_id, ...r }) => r), budgets: budgets.map(({ user_id, ...x }) => x), categories: myCats.map(({ user_id, ...c }) => c), goals: goals.map(({ user_id, ...x }) => x) };
   if (p === '/restore' && m === 'POST') {
     if (!(b && b.app === 'nexora' && Array.isArray(b.accounts) && Array.isArray(b.transactions) && b.accounts.length && b.accounts.length < 200 && b.transactions.length < 200000)) fail('backup');
     try {
       const idMap = {}, na = b.accounts.map((a, i) => { if (!CURS[a.currency] || !String(a.name || '').trim()) throw 0; const id = nid() + i; idMap[a.id] = id; return { id, user_id: me.id, name: String(a.name).trim().slice(0, 40), currency: a.currency }; });
       const NA = Object.fromEntries(na.map(a => [a.id, a])), nt = b.transactions.map((r, k) => { if (!idMap[r.account_id]) throw 0; return { id: nid() + 1000 + k, user_id: me.id, ...cleanTx({ ...r, account_id: idMap[r.account_id] }, NA), ...(r.transfer_id ? { transfer_id: r.transfer_id } : {}) }; });
       saveAcc(na); DB.set('tx', [...all.filter(x => x.user_id !== me.id), ...nt]);
+      if (Array.isArray(b.categories)) saveCats(b.categories.filter(c => /^c_\d+$/.test(c.id) && ['expense', 'income'].includes(c.type) && String(c.name || '').trim()).map(c => ({ id: c.id, user_id: me.id, type: c.type, name: cname(c.name) })));
       if (Array.isArray(b.budgets)) DB.set('bud', [...(DB.get('bud') || []).filter(x => x.user_id !== me.id), ...b.budgets.filter(x => CAT[x.category] && x.limit > 0 && CURS[x.currency]).map(x => ({ id: nid(), user_id: me.id, category: x.category, limit: +x.limit, currency: x.currency }))]);
       if (Array.isArray(b.goals)) saveG(b.goals.filter(x => x.name && x.target > 0 && CURS[x.currency]).map(x => ({ id: nid(), user_id: me.id, name: String(x.name).slice(0, 60), target: +x.target, saved: Math.max(+x.saved || 0, 0), currency: x.currency, deadline: RE_DATE.test(x.deadline || '') ? x.deadline : '' })));
       return { ok: true };
@@ -323,7 +358,7 @@ function shell(active) {
 
 /* Settings: language, calendar, display currency, accounts */
 async function settingsModal() {
-  const accs = (await api('/accounts')).accounts;
+  const accs = (await api('/accounts')).accounts, cats = (await api('/categories')).categories;
   const seg = (k, cur, items) => `<div class="seg">${items.map(([v, l]) => `<button type="button" class="${cur === v ? 'on' : ''}" data-s="${k}:${v}">${l}</button>`).join('')}</div>`;
   const m = modal(`<h2 class="mb-3 text-lg font-semibold">${t('settings')}</h2>
     <p class="lbl">${t('language')}</p>${seg('lang', L, [['en', 'English'], ['fa', 'فارسی']])}
@@ -332,7 +367,11 @@ async function settingsModal() {
     <p class="lbl mt-4">${t('display_cur')} <span class="text-xs">(${t('rate_note')})</span></p>${seg('cur', CUR, [['IRT', t('toman')], ['IRR', t('rial')]])}
     <p class="lbl mt-4">${t('accounts')}</p><div class="space-y-2">${accs.map(a => `<div class="flex items-center justify-between gap-2"><span>${esc(a.name)} <span class="chip">${curName(a.currency)}</span></span>
       <span class="flex gap-1"><button class="btn" data-ren="${a.id}">${t('rename')}</button><button class="btn" data-dac="${a.id}">${t('delete')}</button></span></div>`).join('')}</div>
-    <div class="mt-3 flex gap-2"><input id="an" class="input" placeholder="${t('account_name')}"><select id="ac" class="input" style="width:8rem"><option value="IRT">${t('toman')}</option><option value="IRR">${t('rial')}</option></select><button id="aa" class="btn btn-grad">+</button></div>
+    <div class="mt-3 flex gap-2"><input id="an" class="input" placeholder="${t('account_name')}"><select id="ac" class="input" style="width:10rem">${curOptions('IRT')}</select><button id="aa" class="btn btn-grad">+</button></div>
+    <p class="muted" style="font-size:.8rem;margin:.5rem 0 0">${t('no_conv_note')}</p>
+    <p class="lbl mt-4">${t('my_cats')}</p><div class="space-y-2">${cats.length ? cats.map(c => `<div class="flex items-center justify-between gap-2"><span>${esc(c.name)} <span class="chip">${t(c.type)}</span></span>
+      <span class="flex gap-1"><button class="btn" data-rcat="${c.id}">${t('rename')}</button><button class="btn" data-dcat="${c.id}">${t('delete')}</button></span></div>`).join('') : `<p class="muted" style="margin:0;font-size:.85rem">${t('no_cats')}</p>`}</div>
+    <div class="mt-3 flex gap-2"><input id="cn" class="input" maxlength="30" placeholder="${t('cat_name')}"><select id="ct" class="input" style="width:8rem"><option value="expense">${t('expense')}</option><option value="income">${t('income')}</option></select><button id="cna" class="btn btn-grad">+</button></div>
     <p class="lbl mt-4">${t('backup')}</p><div class="flex flex-wrap gap-2"><button class="btn" id="bk">${ico('dl')}${t('dl_backup')}</button><button class="btn" id="rs">${t('restore')}</button><input type="file" id="rf" accept="application/json,.json" class="hidden"></div>`);
   const again = () => { m.remove(); settingsModal(); };
   m.onclick = async e => {
@@ -342,6 +381,10 @@ async function settingsModal() {
       if (r) { const n = prompt(t('account_name')); if (n) { await api('/accounts/' + r.dataset.ren, { method: 'PUT', body: { name: n } }); again(); } }
       if (d && confirm(t('confirm_del'))) { await api('/accounts/' + d.dataset.dac, { method: 'DELETE' }); again(); }
       if (e.target.id === 'aa') { await api('/accounts', { method: 'POST', body: { name: m.querySelector('#an').value, currency: m.querySelector('#ac').value } }); again(); }
+      const rc = e.target.closest('[data-rcat]'), dc = e.target.closest('[data-dcat]');
+      if (rc) { const n = prompt(t('cat_name'), (CAT[rc.dataset.rcat] || [''])[0]); if (n) { await api('/categories/' + rc.dataset.rcat, { method: 'PUT', body: { name: n } }); again(); } }
+      if (dc && confirm(t('confirm_del_cat'))) { await api('/categories/' + dc.dataset.dcat, { method: 'DELETE' }); again(); }
+      if (e.target.id === 'cna') { await api('/categories', { method: 'POST', body: { name: m.querySelector('#cn').value, type: m.querySelector('#ct').value } }); again(); }
       if (e.target.closest('#bk')) { const d = await api('/backup'), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d)], { type: 'application/json' })); a.download = 'nexora-backup-' + todayISO() + '.json'; a.click(); }
       if (e.target.closest('#rs')) m.querySelector('#rf').click();
     } catch (er) { toast(t('err_' + er.message)); }
@@ -371,16 +414,17 @@ const xmlEsc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt
 async function exportLocal(kind, from, to, lang, acc) {
   const x = X[lang], fa = lang === 'fa', cal = fa ? 'jalali' : 'gregorian';
   const rows = (await api('/transactions?' + new URLSearchParams({ ...(from && { from }), ...(to && { to }), ...(acc && { account: acc }) }))).transactions;
-  const v = r => conv(r.amount, r.currency, acc ? rows.find(q => q.account_id == acc)?.currency || CUR : CUR), outCur = acc && rows[0] ? rows[0].currency : CUR;
-  const inc = rows.filter(r => r.type === 'income').reduce((a, r) => a + v(r), 0), exp = rows.filter(r => r.type === 'expense').reduce((a, r) => a + v(r), 0), cat = {};
-  rows.filter(r => r.type === 'expense').forEach(r => { const k = catName(r.category, lang); cat[k] = (cat[k] || 0) + v(r); });
-  const D = r => fmtDate(r.date, cal, lang), cn = curName(outCur, lang);
+  const G = {};   // totals per currency group: currencies are never added together
+  rows.forEach(r => { const g = grp(r.currency), o = G[g] = G[g] || { cur: g === 'IR' ? (acc ? r.currency : CUR) : g, inc: 0, exp: 0, cat: {} }, v = conv(r.amount, r.currency, o.cur);
+    if (r.type === 'income') o.inc += v; else { o.exp += v; const k = catName(r.category, lang); o.cat[k] = (o.cat[k] || 0) + v; } });
+  const gs = Object.values(G); if (!gs.length) gs.push({ cur: CUR, inc: 0, exp: 0, cat: {} });
+  const D = r => fmtDate(r.date, cal, lang);
   if (kind === 'excel') {
     const rtl = fa ? '<WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel"><DisplayRightToLeft/></WorksheetOptions>' : '';
     const sheet = (n, rs) => `<Worksheet ss:Name="${n}"><Table>${rs.map(r => '<Row>' + r.map(c => typeof c === 'number' ? `<Cell><Data ss:Type="Number">${c}</Data></Cell>` : `<Cell><Data ss:Type="String">${xmlEsc(c)}</Data></Cell>`).join('') + '</Row>').join('')}</Table>${rtl}</Worksheet>`;
     const tt = [[x.date, x.type, x.category, x.account, x.description, x.amount, x.currency], ...rows.map(r => [D(r), x[r.type], catName(r.category, lang), r.account || '', r.description, r.amount, curName(r.currency, lang)]),
-      ['', '', '', '', x.tin + ' (' + cn + ')', inc, cn], ['', '', '', '', x.tex + ' (' + cn + ')', exp, cn], ['', '', '', '', x.netl + ' (' + cn + ')', inc - exp, cn]];
-    const ss = [[x.item, x.amount], [x.tin + ' (' + cn + ')', inc], [x.tex + ' (' + cn + ')', exp], [x.netl + ' (' + cn + ')', inc - exp], [''], [x.bycat], ...Object.entries(cat)];
+      ...gs.flatMap(o => { const c = curName(o.cur, lang); return [['', '', '', '', x.tin + ' (' + c + ')', o.inc, c], ['', '', '', '', x.tex + ' (' + c + ')', o.exp, c], ['', '', '', '', x.netl + ' (' + c + ')', o.inc - o.exp, c]]; })];
+    const ss = [[x.item, x.amount], ...gs.flatMap(o => { const c = curName(o.cur, lang); return [[x.tin + ' (' + c + ')', o.inc], [x.tex + ' (' + c + ')', o.exp], [x.netl + ' (' + c + ')', o.inc - o.exp], [x.bycat + ' (' + c + ')'], ...Object.entries(o.cat), ['']]; })];
     const xml = '<?xml version="1.0" encoding="UTF-8"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' + sheet(x.tx, tt) + sheet(x.sum, ss) + '</Workbook>';
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([xml], { type: 'application/vnd.ms-excel' })); a.download = 'nexora-report.xls'; a.click(); return;
   }
@@ -389,20 +433,21 @@ async function exportLocal(kind, from, to, lang, acc) {
   w.document.write(`<!DOCTYPE html><html lang="${lang}" dir="${fa ? 'rtl' : 'ltr'}"><meta charset="utf-8"><title>NEXORA</title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Vazirmatn:wght@400;600&display=swap" rel="stylesheet">
   <style>body{font-family:${fa ? 'Vazirmatn,Inter' : 'Inter,Vazirmatn'},Arial,sans-serif;margin:40px;color:#111}.logo{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:700}.logo i{width:34px;height:34px;border-radius:9px;background:linear-gradient(120deg,#6366F1,#8B5CF6,#EC4899);color:#fff;display:grid;place-items:center;font-style:normal}.sum{display:flex;gap:30px;margin:22px 0}.sum b{display:block;font-size:20px}table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:start;color:#6366F1;border-bottom:2px solid #6366F1;padding:6px}td{padding:6px;border-bottom:1px solid #eee}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}.sum{align-items:center}.netc{margin-inline-start:auto;padding:12px 20px;border-radius:14px;background:linear-gradient(120deg,#6366F1,#8B5CF6,#EC4899);color:#fff}.netc b{font-size:24px}.tot td{font-weight:700;border-top:2px solid #6366F1;border-bottom:0;padding-top:12px}@media print{button{display:none}}</style>
   <div class="logo"><i>N</i>NEXORA</div><p style="color:#666">${x.report}: ${from ? fmtDate(from, cal, lang) : '…'} → ${to ? fmtDate(to, cal, lang) : '…'}</p>
-  <div class="sum"><div>${x.tin}<b>${n(inc)} ${cn}</b></div><div>${x.tex}<b>${n(exp)} ${cn}</b></div><div class="netc">${x.netl}<b>${n(inc - exp)} ${cn}</b></div></div><button onclick="print()">${x.pdf}</button>
-  <table><tr><th>${x.date}</th><th>${x.type}</th><th>${x.category}</th><th>${x.account}</th><th>${x.description}</th><th>${x.amount}</th></tr>${rows.map(r => `<tr><td>${D(r)}</td><td>${x[r.type]}</td><td>${xmlEsc(catName(r.category, lang))}</td><td>${xmlEsc(r.account || '')}</td><td dir="auto">${xmlEsc(r.description)}</td><td>${r.type === 'expense' ? '-' : '+'}${n(r.amount)} ${curName(r.currency, lang)}</td></tr>`).join('')}<tr class="tot"><td colspan="5">${x.netl}</td><td>${n(inc - exp)} ${cn}</td></tr></table><script>setTimeout(print,600)<\/script>`);
+  ${gs.map(o => { const c = curName(o.cur, lang); return `<div class="sum"><div>${x.tin} (${c})<b>${n(o.inc)} ${c}</b></div><div>${x.tex} (${c})<b>${n(o.exp)} ${c}</b></div><div class="netc">${x.netl}<b>${n(o.inc - o.exp)} ${c}</b></div></div>`; }).join('')}<button onclick="print()">${x.pdf}</button>
+  <table><tr><th>${x.date}</th><th>${x.type}</th><th>${x.category}</th><th>${x.account}</th><th>${x.description}</th><th>${x.amount}</th></tr>${rows.map(r => `<tr><td>${D(r)}</td><td>${x[r.type]}</td><td>${xmlEsc(catName(r.category, lang))}</td><td>${xmlEsc(r.account || '')}</td><td dir="auto">${xmlEsc(r.description)}</td><td>${r.type === 'expense' ? '-' : '+'}${n(r.amount)} ${curName(r.currency, lang)}</td></tr>`).join('')}${gs.map(o => `<tr class="tot"><td colspan="5">${x.netl} (${curName(o.cur, lang)})</td><td>${n(o.inc - o.exp)} ${curName(o.cur, lang)}</td></tr>`).join('')}</table><script>setTimeout(print,600)<\/script>`);
   w.document.close();
 }
 
 /* Add / edit transaction: type switch, big amount, account, category pills, quick dates */
 async function txModal(tx, done) {
   const accs = (await api('/accounts')).accounts, last = DB.get('lastAcc');
+  const startAcc = tx ? tx.account_id : (accs.find(a => a.id == last) || accs[0]).id, startCur = accs.find(a => a.id == startAcc).currency;
   const m = modal(`<h2>${tx ? t('edit') : t('new')}</h2><form id="tf" novalidate class="stack">
     <input type="hidden" name="type" value="expense"><input type="hidden" name="category" value="">
     <div class="seg typed" id="sg"><button type="button" data-v="expense">${ico('up', 16)}${t('expense')}</button><button type="button" data-v="income">${ico('down', 16)}${t('income')}</button></div>
-    <div><div class="amtbox"><span class="sgn" id="sgn">−</span><input name="amount" type="text" inputmode="decimal" autocomplete="off" dir="ltr" class="amtin" placeholder="0" aria-label="${t('amount')}"></div><p class="cur" id="cu"></p><p class="err" data-e="amount" style="text-align:center"></p></div>
-    <div><label class="lbl">${t('account')}</label><select name="account_id" class="input">${accOptions(accs, false, tx ? tx.account_id : (accs.find(a => a.id == last) || accs[0]).id)}</select></div>
-    <div><label class="lbl">${t('category')}</label><div class="pills" id="pc"></div></div>
+    <div><div class="amtbox"><span class="sgn" id="sgn">−</span><input name="amount" type="text" inputmode="decimal" autocomplete="off" dir="ltr" class="amtin" placeholder="0" aria-label="${t('amount')}"></div><div class="curpick"><select id="cs" class="input" aria-label="${t('currency')}">${curOptions(startCur)}</select></div><p class="err" data-e="amount" style="text-align:center"></p></div>
+    <div><label class="lbl">${t('account')}</label><select name="account_id" class="input"></select></div>
+    <div><label class="lbl">${t('category')}</label><div class="pills" id="pc"></div><div class="catadd" id="cadd" style="display:none"><input class="input" id="cnew" maxlength="30" placeholder="${t('cat_name')}"><button type="button" class="btn btn-grad btn-sm" id="cok">${t('add_cat')}</button></div></div>
     <div><label class="lbl">${t('description')}</label><input name="description" maxlength="200" class="input"></div>
     <div><div class="lblrow"><label class="lbl">${t('date')}</label><span class="qd"><button type="button" class="pill sm" data-d="0">${t('today')}</button><button type="button" class="pill sm" data-d="1">${t('yesterday')}</button></span></div>${dateField('dt', tx ? tx.date : todayISO())}<p class="err" data-e="date"></p></div>
     <div class="mf"><button type="button" class="btn" id="tc">${t('cancel')}</button><button class="btn btn-grad" id="ts">${t('save')}</button></div></form>`);
@@ -410,17 +455,22 @@ async function txModal(tx, done) {
   const fillCats = keep => {
     const list = [...(f.type.value === 'income' ? INC_CATS : EXP_CATS)]; if (keep && !list.includes(keep)) list.push(keep);
     const sel = keep || (list.includes(f.category.value) ? f.category.value : list[0]);
-    pc.innerHTML = list.map(c => `<button type="button" class="pill ${c === sel ? 'on' : ''}" data-c="${c}">${esc(catName(c))}</button>`).join(''); f.category.value = sel;
+    pc.innerHTML = list.map(c => `<button type="button" class="pill ${c === sel ? 'on' : ''}" data-c="${c}">${esc(catName(c))}</button>`).join('') + `<button type="button" class="pill add" data-add="1">+ ${t('new_cat')}</button>`; f.category.value = sel;
     const on = pc.querySelector('.on'); if (on) setTimeout(() => on.scrollIntoView({ inline: 'center', block: 'nearest' }), 80);
   };
-  const cur = () => { const a = accs.find(q => q.id == f.account_id.value); m.querySelector('#cu').textContent = a ? curName(a.currency) : ''; };
+  const cs = m.querySelector('#cs');   // the currency picks which accounts are offered; no account in that currency yet = one is created on save
+  const fillAcc = pref => { const list = accs.filter(a => a.currency === cs.value); f.account_id.innerHTML = list.length ? accOptions(list, false, pref) : `<option value="new">${t('new_acc_in')} ${esc(curName(cs.value))}</option>`; };
   const sync = () => { const v = f.type.value; sg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); sg.dataset.v = f.dataset.v = v; m.querySelector('#sgn').textContent = v === 'income' ? '+' : '−'; segMove(sg); };
   if (tx) { f.type.value = tx.type; f.amount.value = Number(tx.amount).toLocaleString('en-US', { maximumFractionDigits: 2 }); f.description.value = tx.description; }
-  fillCats(tx && tx.category); cur(); sync();
+  fillCats(tx && tx.category); fillAcc(startAcc); sync();
   sg.onclick = e => { const b = e.target.closest('button'); if (b && b.dataset.v !== f.type.value) { f.type.value = b.dataset.v; sync(); fillCats(); navigator.vibrate && navigator.vibrate(8); } };
-  pc.onclick = e => { const b = e.target.closest('.pill'); if (!b) return; f.category.value = b.dataset.c; pc.querySelectorAll('.pill').forEach(x => x.classList.toggle('on', x === b)); b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); };
+  pc.onclick = e => { const b = e.target.closest('.pill'); if (!b) return; if (b.dataset.add) { const ca = m.querySelector('#cadd'); ca.style.display = 'flex'; ca.querySelector('input').focus(); return; } f.category.value = b.dataset.c; pc.querySelectorAll('.pill').forEach(x => x.classList.toggle('on', x === b)); b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); };
+  const addCat = async () => { const inp = m.querySelector('#cnew');
+    try { const r = await api('/categories', { method: 'POST', body: { name: inp.value, type: f.type.value } }); inp.value = ''; m.querySelector('#cadd').style.display = 'none'; fillCats(r.id); }
+    catch (er) { toast(t('err_' + er.message)); } };
+  m.querySelector('#cok').onclick = addCat; m.querySelector('#cnew').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addCat(); } };
   m.querySelector('.qd').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; const dp = m.querySelector('#dt'); dp.dataset.iso = b.dataset.d === '0' ? todayISO() : yest(); initDates(dp.parentNode); };
-  f.amount.oninput = () => fmtAmtInput(f.amount); f.account_id.onchange = cur;
+  f.amount.oninput = () => fmtAmtInput(f.amount); cs.onchange = () => fillAcc();
   m.querySelector('#tc').onclick = () => m.remove();
   if (matchMedia('(hover:hover)').matches) setTimeout(() => f.amount.focus(), 280);
   f.onsubmit = async e => {
@@ -431,7 +481,8 @@ async function txModal(tx, done) {
     if (!body.date) { m.querySelector('[data-e=date]').textContent = t('err_date'); bad = true; }
     if (bad) return;
     const sb = m.querySelector('#ts'); sb.disabled = true;
-    try { await api(tx ? '/transactions/' + tx.id : '/transactions', { method: tx ? 'PUT' : 'POST', body }); DB.set('lastAcc', +body.account_id);
+    try { if (body.account_id === 'new') body.account_id = (await api('/accounts', { method: 'POST', body: { name: curName(cs.value), currency: cs.value } })).id;
+      await api(tx ? '/transactions/' + tx.id : '/transactions', { method: tx ? 'PUT' : 'POST', body }); DB.set('lastAcc', +body.account_id);
       sb.innerHTML = ico('check', 20); await new Promise(r => setTimeout(r, 380)); m.remove(); toast(t('saved')); done(); }
     catch (er) { sb.disabled = false; toast(t('err_' + er.message)); }
   };
@@ -508,18 +559,21 @@ async function transferModal(done) {
     <div><label class="lbl">${t('from_acc')}</label><select name="from" class="input">${accOptions(accs, false, accs[0].id)}</select></div>
     <div><label class="lbl">${t('to_acc')}</label><select name="to" class="input">${accOptions(accs, false, accs[1].id)}</select></div>
     <div><label class="lbl">${t('amount')} <span id="xc" class="muted"></span></label><input name="amount" type="text" inputmode="decimal" autocomplete="off" dir="ltr" class="input" style="text-align:start"><p class="err" data-e="amount"></p><p id="xp" class="muted" style="font-size:.8rem;margin:.2rem 0 0"></p></div>
+    <div id="xg" style="display:none"><label class="lbl">${t('got_amt')} <span id="xgc" class="muted"></span></label><input name="got" type="text" inputmode="decimal" autocomplete="off" dir="ltr" class="input" style="text-align:start"><p class="err" data-e="got"></p></div>
     <div><label class="lbl">${t('fee')} <span class="muted">(${t('optional')})</span></label><input name="fee" type="text" inputmode="decimal" autocomplete="off" dir="ltr" class="input" style="text-align:start"></div>
     <div><label class="lbl">${t('date')}</label>${dateField('xd', todayISO())}</div>
     <div class="mf"><button type="button" class="btn" id="xcn">${t('cancel')}</button><button class="btn btn-grad">${t('save')}</button></div></form>`);
   const f = m.querySelector('#xf'), A = Object.fromEntries(accs.map(a => [a.id, a]));
   const info = () => { const a = A[f.from.value], b = A[f.to.value], v = parseAmt(f.amount.value);
     m.querySelector('#xc').textContent = '(' + curName(a.currency) + ')';
-    m.querySelector('#xp').textContent = v > 0 && a.currency !== b.currency ? '≈ ' + money(conv(v, a.currency, b.currency), b.currency) : ''; };
-  f.amount.oninput = () => { fmtAmtInput(f.amount); info(); }; f.fee.oninput = () => fmtAmtInput(f.fee); f.from.onchange = f.to.onchange = info; info();
+    const cross = grp(a.currency) !== grp(b.currency); m.querySelector('#xg').style.display = cross ? '' : 'none'; m.querySelector('#xgc').textContent = '(' + curName(b.currency) + ')';
+    m.querySelector('#xp').textContent = !cross && v > 0 && a.currency !== b.currency ? '≈ ' + money(conv(v, a.currency, b.currency), b.currency) : ''; };
+  f.amount.oninput = () => { fmtAmtInput(f.amount); info(); }; f.fee.oninput = () => fmtAmtInput(f.fee); f.got.oninput = () => fmtAmtInput(f.got); f.from.onchange = f.to.onchange = info; info();
   m.querySelector('#xcn').onclick = () => m.remove();
-  f.onsubmit = async e => { e.preventDefault(); m.querySelector('[data-e=amount]').textContent = '';
-    const body = { from: f.from.value, to: f.to.value, amount: parseAmt(f.amount.value), fee: parseAmt(f.fee.value) || 0, date: readDate(m.querySelector('#xd')) };
+  f.onsubmit = async e => { e.preventDefault(); m.querySelectorAll('.err').forEach(q => q.textContent = '');
+    const body = { from: f.from.value, to: f.to.value, amount: parseAmt(f.amount.value), fee: parseAmt(f.fee.value) || 0, got: parseAmt(f.got.value) || 0, date: readDate(m.querySelector('#xd')) };
     if (!(body.amount > 0)) { m.querySelector('[data-e=amount]').textContent = t('err_amount'); return; }
+    if (grp(A[body.from].currency) !== grp(A[body.to].currency) && !(body.got > 0)) { m.querySelector('[data-e=got]').textContent = t('err_amount'); return; }
     try { await api('/transfers', { method: 'POST', body }); m.remove(); toast(t('saved')); done(); } catch (er) { toast(t('err_' + er.message)); } };
 }
 /* ---------- budgets and goals ---------- */
@@ -527,7 +581,7 @@ function budgetModal(b, done) {
   const m = modal(`<h2 class="mb-4 text-lg font-semibold">${t('add_budget')}</h2><form id="bf" novalidate class="space-y-3">
     <div><label class="lbl">${t('category')}</label><select name="category" class="input">${EXP_CATS.filter(c => c !== 'fees').map(c => `<option value="${c}">${catName(c)}</option>`).join('')}</select></div>
     <div><label class="lbl">${t('limit')}</label><input name="limit" type="text" inputmode="decimal" autocomplete="off" dir="ltr" class="input" style="text-align:start"><p class="err" data-e="limit"></p></div>
-    <div><label class="lbl">${t('currency')}</label><select name="currency" class="input"><option value="IRT">${t('toman')}</option><option value="IRR">${t('rial')}</option></select></div>
+    <div><label class="lbl">${t('currency')}</label><select name="currency" class="input">${curOptions()}</select></div>
     <div class="mf"><button type="button" class="btn" id="bc">${t('cancel')}</button><button class="btn btn-grad">${t('save')}</button></div></form>`);
   const f = m.querySelector('#bf'); f.currency.value = b ? b.currency : CUR; if (b) { f.category.value = b.category; f.limit.value = Number(b.limit).toLocaleString('en-US'); }
   f.limit.oninput = () => fmtAmtInput(f.limit); m.querySelector('#bc').onclick = () => m.remove();
@@ -538,7 +592,7 @@ function goalModal(done) {
   const m = modal(`<h2 class="mb-4 text-lg font-semibold">${t('new_goal')}</h2><form id="gf" novalidate class="space-y-3">
     <div><label class="lbl">${t('goal_name')}</label><input name="name" maxlength="60" class="input"><p class="err" data-e="name"></p></div>
     <div><label class="lbl">${t('target')}</label><input name="target" type="text" inputmode="decimal" autocomplete="off" dir="ltr" class="input" style="text-align:start"><p class="err" data-e="target"></p></div>
-    <div><label class="lbl">${t('currency')}</label><select name="currency" class="input"><option value="IRT">${t('toman')}</option><option value="IRR">${t('rial')}</option></select></div>
+    <div><label class="lbl">${t('currency')}</label><select name="currency" class="input">${curOptions()}</select></div>
     <div><label class="lbl">${t('deadline')} <span class="muted">(${t('optional')})</span></label>${dateField('gd', '', true)}</div>
     <div class="mf"><button type="button" class="btn" id="gc">${t('cancel')}</button><button class="btn btn-grad">${t('save')}</button></div></form>`);
   const f = m.querySelector('#gf'); f.currency.value = CUR; f.target.oninput = () => fmtAmtInput(f.target); m.querySelector('#gc').onclick = () => m.remove();
@@ -566,5 +620,36 @@ Object.assign(T.fa, { plan:'برنامه‌ریزی', budgets:'بودجه‌ها
 
 Object.assign(T.en, { theme:'Theme', auto:'Auto', light:'Light', dark:'Dark', cmd_theme:'Switch theme (light / dark)' });
 Object.assign(T.fa, { theme:'پوسته', auto:'خودکار', light:'روشن', dark:'تیره', cmd_theme:'تغییر پوسته (روشن / تیره)' });
+
+Object.assign(T.en, { new_cat:'New category', cat_name:'Category name', add_cat:'Add', my_cats:'My categories', no_cats:'No custom categories yet.', err_cat_name:'Enter a category name.', err_cat_exists:'This category already exists.',
+  err_cat_in_use:'This category is used by a transaction or budget. Remove those first.', confirm_del_cat:'Delete this category?', new_acc_in:'New account in', got_amt:'Amount received',
+  no_conv_note:'Only Toman and Rial convert into each other. Every other currency is tracked separately and is never converted.' });
+Object.assign(T.fa, { new_cat:'دسته‌بندی جدید', cat_name:'نام دسته‌بندی', add_cat:'افزودن', my_cats:'دسته‌بندی‌های من', no_cats:'هنوز دسته‌بندی شخصی‌ای ندارید.', err_cat_name:'نام دسته‌بندی را وارد کنید.', err_cat_exists:'این دسته‌بندی قبلاً وجود دارد.',
+  err_cat_in_use:'این دسته‌بندی در یک تراکنش یا بودجه استفاده شده است؛ ابتدا آن‌ها را حذف کنید.', confirm_del_cat:'این دسته‌بندی حذف شود؟', new_acc_in:'حساب جدید به', got_amt:'مبلغ دریافتی',
+  no_conv_note:'فقط تومان و ریال به هم تبدیل می‌شوند. هر واحد پول دیگر جداگانه حساب می‌شود و هرگز تبدیل نمی‌شود.' });
+
+/* ---------- "What's new": shown once per device, on the dashboard, after an update ---------- */
+const APP_VER = 'V7';
+function whatsNew() {
+  let seen; try { seen = localStorage.getItem('nexora:ver'); } catch (e) {}
+  if (seen === APP_VER) return;
+  try { localStorage.setItem('nexora:ver', APP_VER); } catch (e) {}   // saved right away, so it can never show twice
+  const items = L === 'fa'
+    ? [['دسته‌بندی‌های دلخواه', 'حالا خودتان دسته‌بندی هزینه و درآمد اضافه کنید: از دکمه «+ دسته‌بندی جدید» در فرم تراکنش، یا از تنظیمات (افزودن، تغییر نام و حذف).'],
+       ['واحدهای پول بیشتر', 'علاوه بر تومان و ریال، ۳۱ واحد معتبر دیگر مثل دلار، یورو، پوند، درهم، لیر و دینار عراق کنار مبلغ تراکنش، بودجه، هدف و حساب‌ها.'],
+       ['بدون تبدیل، کاملاً جدا', 'فقط تومان و ریال به هم تبدیل می‌شوند. هر واحد دیگر جداگانه حساب می‌شود: موجودی، نمودارها، بودجه، جمع روزانه و خروجی اکسل/PDF.'],
+       ['نمای داشبورد برای هر واحد', 'اگر چند واحد دارید، کنار انتخاب حساب می‌توانید واحد را عوض کنید.'],
+       ['انتقال بین واحدهای مختلف', 'مبلغ دریافتی را خودتان وارد می‌کنید؛ نرخ خودکار اعمال نمی‌شود.']]
+    : [['Your own categories', 'Add expense and income categories from "+ New category" in the transaction form, or manage them in Settings (add, rename, delete).'],
+       ['More currencies', 'Besides Toman and Rial, 31 other currencies (USD, EUR, GBP, AED, TRY, IQD and more) for transactions, budgets, goals and accounts.'],
+       ['No conversion, fully separate', 'Only Toman and Rial convert into each other. Every other currency is tracked separately: balance, charts, budgets, daily totals and Excel/PDF exports.'],
+       ['Dashboard view per currency', 'With several currencies, switch between them next to the account picker.'],
+       ['Transfers between currencies', 'You type the amount received; no automatic rate is applied.']];
+  const m = modal(`<h2 class="mb-1 text-lg font-semibold">${L === 'fa' ? 'به‌روزرسانی شد' : 'Updated'} · ${APP_VER}</h2>
+    <p class="muted" style="margin:.2rem 0 1rem">${L === 'fa' ? 'نکسورا به نسخه ' + APP_VER + ' به‌روز شد. تغییرات جدید:' : 'NEXORA is now on ' + APP_VER + '. What is new:'}</p>
+    <div class="space-y-3">${items.map(([h, d]) => `<div><b>${h}</b><p class="muted" style="margin:.15rem 0 0;font-size:.88rem">${d}</p></div>`).join('')}</div>
+    <div class="mf"><button type="button" class="btn btn-grad" id="wn">${L === 'fa' ? 'متوجه شدم' : 'Got it'}</button></div>`);
+  m.querySelector('#wn').onclick = () => m.remove();
+}
 
 addEventListener('keydown', e => { if (e.key === 'Escape') { const ms = document.querySelectorAll('.modal:not(.out)'); if (ms.length) ms[ms.length - 1].remove(); } });
