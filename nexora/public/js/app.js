@@ -173,6 +173,7 @@ const catExists = (name, type, except) => (type === 'income' ? INC_CATS : EXP_CA
 loadCustomCats();
 // Passwords are never stored in plain text: PBKDF2 (150k rounds) with a random salt
 async function hashPw(pw, salt) {
+  if (!(window.crypto && crypto.subtle)) throw Object.assign(new Error('insecure'));   // needs https:// (or localhost)
   const enc = new TextEncoder(), key = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: enc.encode(salt), iterations: 150000, hash: 'SHA-256' }, key, 256);
   return [...new Uint8Array(bits)].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -217,7 +218,8 @@ async function api(path, opt = {}) {
   }
   if (p === '/auth/login') {
     const u = users.find(x => x.email === String(b.email || '').trim().toLowerCase());
-    if (!u || await hashPw(String(b.password || ''), u.salt) !== u.hash) fail('bad_credentials');
+    if (!u) fail('no_account');   // data lives in this browser + this site address only, so say so instead of blaming the password
+    if (await hashPw(String(b.password || ''), u.salt) !== u.hash) fail('bad_credentials');
     DB.set('session', u.id); return { user: { id: u.id, name: u.name, email: u.email } };   // stays signed in on this device
   }
   if (p === '/auth/logout') { DB.set('session', null); return { ok: true }; }
@@ -255,6 +257,21 @@ async function api(path, opt = {}) {
   }
   // Budgets: one monthly limit per expense category
   const budgets = (DB.get('bud') || []).filter(x => x.user_id === me.id), mkey = iso => { if (CAL !== 'jalali') return iso.slice(0, 7); const q = toJ(iso); return q[0] + '-' + String(q[1]).padStart(2, '0'); };
+  // Recurring (monthly) transactions
+  const recs = (DB.get('rec') || []).filter(x => x.user_id === me.id), saveR = l => DB.set('rec', [...(DB.get('rec') || []).filter(x => x.user_id !== me.id), ...l]);
+  if (p === '/recurring' && m === 'GET') return { items: recs, due: recs.filter(r => r.mode === 'ask' && r.next <= todayISO() && A[r.account_id]) };
+  if (p === '/recurring' && m === 'POST') { const tx = cleanTx({ ...b, date: b.next }, A);
+    saveR([...recs, { ...tx, id: nid(), user_id: me.id, next: tx.date, cal: CAL, day: CAL === 'jalali' ? toJ(tx.date)[2] : +tx.date.slice(8), mode: b.mode === 'ask' ? 'ask' : 'auto' }]); return { ok: true }; }
+  const post = (r, k) => ({ id: nid() + k, user_id: me.id, type: r.type, account_id: r.account_id, amount: r.amount, category: r.category, description: r.description, date: r.next });
+  if (p === '/recurring/run') { const add = [];
+    recs.forEach(r => { for (let i = 0; r.mode === 'auto' && A[r.account_id] && r.next <= todayISO() && i < 36; i++) { add.push(post(r, add.length)); r.next = nextMonth(r); } });
+    if (add.length) { DB.set('tx', [...all, ...add]); saveR(recs); } return { added: add.length }; }
+  const rm = p.match(/^\/recurring\/(\d+)(?:\/(ok|skip))?$/);
+  if (rm) { const r = recs.find(x => x.id == rm[1]); if (!r) fail('not_found');
+    if (m === 'DELETE') { saveR(recs.filter(x => x !== r)); return { ok: true }; }
+    if (r.next > todayISO()) return { ok: true };
+    if (rm[2] === 'ok') DB.set('tx', [...all, post(r, 0)]);
+    r.next = nextMonth(r); saveR(recs); return { ok: true }; }
   // Custom categories
   const myCats = (DB.get('cats') || []).filter(c => c.user_id === me.id), saveCats = l => { DB.set('cats', [...(DB.get('cats') || []).filter(c => c.user_id !== me.id), ...l]); loadCustomCats(); };
   const cm = p.match(/^\/categories\/(c_\d+)$/) || [], cname = v => String(v || '').trim().replace(/\s+/g, ' ').slice(0, 30);
@@ -264,7 +281,7 @@ async function api(path, opt = {}) {
     const id = 'c_' + nid(); saveCats([...myCats, { id, user_id: me.id, type, name }]); return { ok: true, id }; }
   if (cm[1] && m === 'PUT') { const c0 = myCats.find(c => c.id === cm[1]), name = cname(b.name); if (!c0) fail('not_found'); if (!name) fail('cat_name'); if (catExists(name, c0.type, c0.id)) fail('cat_exists');
     saveCats(myCats.map(c => c.id === c0.id ? { ...c, name } : c)); return { ok: true }; }
-  if (cm[1] && m === 'DELETE') { if (mine.some(x => x.category === cm[1]) || budgets.some(x => x.category === cm[1])) fail('cat_in_use'); saveCats(myCats.filter(c => c.id !== cm[1])); return { ok: true }; }
+  if (cm[1] && m === 'DELETE') { if (mine.some(x => x.category === cm[1]) || budgets.some(x => x.category === cm[1]) || (DB.get('rec') || []).some(x => x.category === cm[1])) fail('cat_in_use'); saveCats(myCats.filter(c => c.id !== cm[1])); return { ok: true }; }
   if (p === '/budgets' && m === 'GET') { const nowK = mkey(todayISO());
     return { budgets: budgets.map(({ user_id, ...x }) => ({ ...x, spent: mine.filter(r => r.type === 'expense' && r.category === x.category && mkey(r.date) === nowK && grp((A[r.account_id] || { currency: 'IRT' }).currency) === grp(x.currency)).reduce((s, r) => s + conv(r.amount, (A[r.account_id] || { currency: 'IRT' }).currency, x.currency), 0) })) }; }
   if (p === '/budgets' && m === 'POST') { const lim = Number(b.limit); if (!CAT[b.category] || !(lim > 0) || !CURS[b.currency]) fail('invalid');
@@ -289,13 +306,13 @@ async function api(path, opt = {}) {
   if (p === '/reports/summary') return { ...summarize(Q.account ? mine.filter(x => x.account_id == Q.account) : mine, accs, Q.account || null, Q.group),
     accounts: accs.map(a => ({ id: a.id, name: a.name, currency: a.currency, balance: mine.filter(x => x.account_id === a.id).reduce((s, x) => s + (x.type === 'income' ? x.amount : -x.amount), 0) })) };
   // Backup / restore (accounts + transactions only; never passwords)
-  if (p === '/backup') return { app: 'nexora', version: 1, exported: todayISO(), accounts: accs.map(({ user_id, ...a }) => a), transactions: mine.map(({ user_id, ...r }) => r), budgets: budgets.map(({ user_id, ...x }) => x), categories: myCats.map(({ user_id, ...c }) => c), goals: goals.map(({ user_id, ...x }) => x) };
+  if (p === '/backup') return { app: 'nexora', version: 1, exported: todayISO(), accounts: accs.map(({ user_id, ...a }) => a), transactions: mine.map(({ user_id, ...r }) => r), budgets: budgets.map(({ user_id, ...x }) => x), categories: myCats.map(({ user_id, ...c }) => c), goals: goals.map(({ user_id, ...x }) => x), recurring: (DB.get('rec') || []).filter(x => x.user_id === me.id) };
   if (p === '/restore' && m === 'POST') {
     if (!(b && b.app === 'nexora' && Array.isArray(b.accounts) && Array.isArray(b.transactions) && b.accounts.length && b.accounts.length < 200 && b.transactions.length < 200000)) fail('backup');
     try {
       const idMap = {}, na = b.accounts.map((a, i) => { if (!CURS[a.currency] || !String(a.name || '').trim()) throw 0; const id = nid() + i; idMap[a.id] = id; return { id, user_id: me.id, name: String(a.name).trim().slice(0, 40), currency: a.currency }; });
       const NA = Object.fromEntries(na.map(a => [a.id, a])), nt = b.transactions.map((r, k) => { if (!idMap[r.account_id]) throw 0; return { id: nid() + 1000 + k, user_id: me.id, ...cleanTx({ ...r, account_id: idMap[r.account_id] }, NA), ...(r.transfer_id ? { transfer_id: r.transfer_id } : {}) }; });
-      saveAcc(na); DB.set('tx', [...all.filter(x => x.user_id !== me.id), ...nt]);
+      saveAcc(na); DB.set('rec', [...(DB.get('rec') || []).filter(x => x.user_id !== me.id), ...(b.recurring || []).filter(r => idMap[r.account_id] && RE_DATE.test(r.next || '')).map((r, k) => ({ ...r, id: nid() + k, user_id: me.id, account_id: idMap[r.account_id] }))]); DB.set('tx', [...all.filter(x => x.user_id !== me.id), ...nt]);
       if (Array.isArray(b.categories)) saveCats(b.categories.filter(c => /^c_\d+$/.test(c.id) && ['expense', 'income'].includes(c.type) && String(c.name || '').trim()).map(c => ({ id: c.id, user_id: me.id, type: c.type, name: cname(c.name) })));
       if (Array.isArray(b.budgets)) DB.set('bud', [...(DB.get('bud') || []).filter(x => x.user_id !== me.id), ...b.budgets.filter(x => CAT[x.category] && x.limit > 0 && CURS[x.currency]).map(x => ({ id: nid(), user_id: me.id, category: x.category, limit: +x.limit, currency: x.currency }))]);
       if (Array.isArray(b.goals)) saveG(b.goals.filter(x => x.name && x.target > 0 && CURS[x.currency]).map(x => ({ id: nid(), user_id: me.id, name: String(x.name).slice(0, 60), target: +x.target, saved: Math.max(+x.saved || 0, 0), currency: x.currency, deadline: RE_DATE.test(x.deadline || '') ? x.deadline : '' })));
@@ -304,7 +321,8 @@ async function api(path, opt = {}) {
   }
   fail('not_found');
 }
-async function guard() { try { return (await api('/auth/me')).user; } catch (e) { location.href = 'login.html'; await new Promise(() => {}); } }
+async function guard() { let u; try { u = (await api('/auth/me')).user; } catch (e) { location.href = 'login.html'; await new Promise(() => {}); }
+  try { await api('/recurring/run'); } catch (e) { console.error(e); } return u; }
 
 function modal(html) {
   const m = document.createElement('div'); m.className = 'modal';
@@ -454,7 +472,7 @@ async function txModal(tx, done) {
   const f = m.querySelector('#tf'), pc = m.querySelector('#pc'), sg = m.querySelector('#sg');
   const fillCats = keep => {
     const list = [...(f.type.value === 'income' ? INC_CATS : EXP_CATS)]; if (keep && !list.includes(keep)) list.push(keep);
-    const sel = keep || (list.includes(f.category.value) ? f.category.value : list[0]);
+    const sel = keep || (list.includes(f.category.value) ? f.category.value : '');
     pc.innerHTML = list.map(c => `<button type="button" class="pill ${c === sel ? 'on' : ''}" data-c="${c}">${esc(catName(c))}</button>`).join('') + `<button type="button" class="pill add" data-add="1">+ ${t('new_cat')}</button>`; f.category.value = sel;
     const on = pc.querySelector('.on'); if (on) setTimeout(() => on.scrollIntoView({ inline: 'center', block: 'nearest' }), 80);
   };
@@ -465,9 +483,12 @@ async function txModal(tx, done) {
   fillCats(tx && tx.category); fillAcc(startAcc); sync();
   sg.onclick = e => { const b = e.target.closest('button'); if (b && b.dataset.v !== f.type.value) { f.type.value = b.dataset.v; sync(); fillCats(); navigator.vibrate && navigator.vibrate(8); } };
   pc.onclick = e => { const b = e.target.closest('.pill'); if (!b) return; if (b.dataset.add) { const ca = m.querySelector('#cadd'); ca.style.display = 'flex'; ca.querySelector('input').focus(); return; } f.category.value = b.dataset.c; pc.querySelectorAll('.pill').forEach(x => x.classList.toggle('on', x === b)); b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); };
-  const addCat = async () => { const inp = m.querySelector('#cnew');
-    try { const r = await api('/categories', { method: 'POST', body: { name: inp.value, type: f.type.value } }); inp.value = ''; m.querySelector('#cadd').style.display = 'none'; fillCats(r.id); }
-    catch (er) { toast(t('err_' + er.message)); } };
+  const addCat = async () => { const inp = m.querySelector('#cnew'), name = inp.value.trim().replace(/\s+/g, ' ').slice(0, 30), type = f.type.value;
+    const done_ = id => { inp.value = ''; m.querySelector('#cadd').style.display = 'none'; fillCats(id); return true; };
+    const old = (type === 'income' ? INC_CATS : EXP_CATS).find(c => (CAT[c] || []).some(n => n.toLowerCase() === name.toLowerCase()));
+    if (old) return done_(old);
+    try { return done_((await api('/categories', { method: 'POST', body: { name, type } })).id); }
+    catch (er) { toast(t('err_' + er.message)); return false; } };
   m.querySelector('#cok').onclick = addCat; m.querySelector('#cnew').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addCat(); } };
   m.querySelector('.qd').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; const dp = m.querySelector('#dt'); dp.dataset.iso = b.dataset.d === '0' ? todayISO() : yest(); initDates(dp.parentNode); };
   f.amount.oninput = () => fmtAmtInput(f.amount); cs.onchange = () => fillAcc();
@@ -475,6 +496,8 @@ async function txModal(tx, done) {
   if (matchMedia('(hover:hover)').matches) setTimeout(() => f.amount.focus(), 280);
   f.onsubmit = async e => {
     e.preventDefault();
+    if (m.querySelector('#cnew').value.trim() && !(await addCat())) return;
+    if (!f.category.value) { toast(t('pick_cat')); return; }
     const body = Object.fromEntries(new FormData(f)); body.date = readDate(m.querySelector('#dt')); body.amount = parseAmt(body.amount); let bad = false;
     m.querySelectorAll('.err').forEach(q => q.textContent = '');
     if (!(body.amount > 0)) { m.querySelector('[data-e=amount]').textContent = t('err_amount'); bad = true; }
@@ -550,6 +573,7 @@ Object.assign(T.fa, { today:'امروز', yesterday:'دیروز', undo:'بازگ
   restored:'بازیابی شد', err_backup:'این فایل، نسخه پشتیبان معتبر نکسورا نیست.', vs_prev:'نسبت به ماه قبل', top_spend:'بیشترین هزینه', cmd_hint:'جستجو یا پرش به…', cmd_ph:'یک دستور بنویسید…',
   cmd_lang:'تغییر زبان (فارسی / English)', cmd_cal:'تغییر تقویم (شمسی / میلادی)', cmd_cur:'تغییر واحد پول (تومان / ریال)', onb_t:'بیایید شروع کنیم', onb1:'حساب ساخته شد', onb2:'اولین تراکنش را اضافه کنید', onb3:'تقویم و واحد پول را انتخاب کنید' });
 // installable + works offline (network first, cache as fallback)
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 
 /* ---------- transfer between accounts ---------- */
@@ -621,6 +645,8 @@ Object.assign(T.fa, { plan:'برنامه‌ریزی', budgets:'بودجه‌ها
 Object.assign(T.en, { theme:'Theme', auto:'Auto', light:'Light', dark:'Dark', cmd_theme:'Switch theme (light / dark)' });
 Object.assign(T.fa, { theme:'پوسته', auto:'خودکار', light:'روشن', dark:'تیره', cmd_theme:'تغییر پوسته (روشن / تیره)' });
 
+Object.assign(T.en, { pick_cat:'Choose a category.' });
+Object.assign(T.fa, { pick_cat:'یک دسته‌بندی انتخاب کنید.' });
 Object.assign(T.en, { new_cat:'New category', cat_name:'Category name', add_cat:'Add', my_cats:'My categories', no_cats:'No custom categories yet.', err_cat_name:'Enter a category name.', err_cat_exists:'This category already exists.',
   err_cat_in_use:'This category is used by a transaction or budget. Remove those first.', confirm_del_cat:'Delete this category?', new_acc_in:'New account in', got_amt:'Amount received',
   no_conv_note:'Only Toman and Rial convert into each other. Every other currency is tracked separately and is never converted.' });
@@ -629,22 +655,14 @@ Object.assign(T.fa, { new_cat:'دسته‌بندی جدید', cat_name:'نام �
   no_conv_note:'فقط تومان و ریال به هم تبدیل می‌شوند. هر واحد پول دیگر جداگانه حساب می‌شود و هرگز تبدیل نمی‌شود.' });
 
 /* ---------- "What's new": shown once per device, on the dashboard, after an update ---------- */
-const APP_VER = 'V7';
+const APP_VER = 'V8';
 function whatsNew() {
   let seen; try { seen = localStorage.getItem('nexora:ver'); } catch (e) {}
   if (seen === APP_VER) return;
   try { localStorage.setItem('nexora:ver', APP_VER); } catch (e) {}   // saved right away, so it can never show twice
   const items = L === 'fa'
-    ? [['دسته‌بندی‌های دلخواه', 'حالا خودتان دسته‌بندی هزینه و درآمد اضافه کنید: از دکمه «+ دسته‌بندی جدید» در فرم تراکنش، یا از تنظیمات (افزودن، تغییر نام و حذف).'],
-       ['واحدهای پول بیشتر', 'علاوه بر تومان و ریال، ۳۱ واحد معتبر دیگر مثل دلار، یورو، پوند، درهم، لیر و دینار عراق کنار مبلغ تراکنش، بودجه، هدف و حساب‌ها.'],
-       ['بدون تبدیل، کاملاً جدا', 'فقط تومان و ریال به هم تبدیل می‌شوند. هر واحد دیگر جداگانه حساب می‌شود: موجودی، نمودارها، بودجه، جمع روزانه و خروجی اکسل/PDF.'],
-       ['نمای داشبورد برای هر واحد', 'اگر چند واحد دارید، کنار انتخاب حساب می‌توانید واحد را عوض کنید.'],
-       ['انتقال بین واحدهای مختلف', 'مبلغ دریافتی را خودتان وارد می‌کنید؛ نرخ خودکار اعمال نمی‌شود.']]
-    : [['Your own categories', 'Add expense and income categories from "+ New category" in the transaction form, or manage them in Settings (add, rename, delete).'],
-       ['More currencies', 'Besides Toman and Rial, 31 other currencies (USD, EUR, GBP, AED, TRY, IQD and more) for transactions, budgets, goals and accounts.'],
-       ['No conversion, fully separate', 'Only Toman and Rial convert into each other. Every other currency is tracked separately: balance, charts, budgets, daily totals and Excel/PDF exports.'],
-       ['Dashboard view per currency', 'With several currencies, switch between them next to the account picker.'],
-       ['Transfers between currencies', 'You type the amount received; no automatic rate is applied.']];
+    ? [['تراکنش‌های تکراری', 'اجاره، حقوق، قسط و اشتراک را یک بار در بخش «برنامه‌ریزی» تعریف کنید: خودکار ثبت شود یا اول از شما بپرسد.'], ['رفع مشکل دسته‌بندی', 'دسته‌ی جدید دیگر اشتباهی «خواروبار» ثبت نمی‌شود.']]
+    : [['Recurring transactions', 'Set up rent, salary, installments and subscriptions once on the Plan page: record them automatically or ask you first.'], ['Category fix', 'A new category is no longer saved as Groceries.']];
   const m = modal(`<h2 class="mb-1 text-lg font-semibold">${L === 'fa' ? 'به‌روزرسانی شد' : 'Updated'} · ${APP_VER}</h2>
     <p class="muted" style="margin:.2rem 0 1rem">${L === 'fa' ? 'نکسورا به نسخه ' + APP_VER + ' به‌روز شد. تغییرات جدید:' : 'NEXORA is now on ' + APP_VER + '. What is new:'}</p>
     <div class="space-y-3">${items.map(([h, d]) => `<div><b>${h}</b><p class="muted" style="margin:.15rem 0 0;font-size:.88rem">${d}</p></div>`).join('')}</div>
@@ -652,4 +670,36 @@ function whatsNew() {
   m.querySelector('#wn').onclick = () => m.remove();
 }
 
+Object.assign(T.en, { err_no_account:'No account with this email exists in this browser. Accounts are saved per browser and per site address: sign up here, or open the site where you signed up.',
+  err_insecure:'This site must be opened over https:// (or localhost) for sign-in to work.' });
+Object.assign(T.fa, { err_no_account:'حسابی با این ایمیل در این مرورگر وجود ندارد. حساب‌ها برای هر مرورگر و هر آدرس سایت جداگانه ذخیره می‌شوند: همین‌جا ثبت‌نام کنید یا همان سایتی را باز کنید که در آن ثبت‌نام کرده‌اید.',
+  err_insecure:'برای ورود، سایت باید با https:// (یا localhost) باز شود.' });
+
 addEventListener('keydown', e => { if (e.key === 'Escape') { const ms = document.querySelectorAll('.modal:not(.out)'); if (ms.length) ms[ms.length - 1].remove(); } });
+
+/* Recurring: next month's date in the item's calendar, same day (or the month's last day) */
+function nextMonth(r) {
+  const parts = iso => r.cal === 'jalali' ? toJ(iso) : iso.split('-').map(Number), plus = (iso, n) => new Date(Date.parse(iso + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+  const from = parts(r.next)[1]; let d = plus(r.next, 1);
+  while (parts(d)[1] === from) d = plus(d, 1);
+  while (parts(d)[2] < r.day && parts(plus(d, 1))[1] === parts(d)[1]) d = plus(d, 1);
+  return d;
+}
+const RT = (fa, en) => L === 'fa' ? fa : en;
+function recModal(accs, done) {
+  const m = modal(`<h2 class="mb-4 text-lg font-semibold">${RT('تراکنش تکراری ماهانه', 'Monthly recurring transaction')}</h2><form id="rf" novalidate class="space-y-3">
+    <select name="type" class="input"><option value="income">${t('income')}</option><option value="expense">${t('expense')}</option></select>
+    <div><label class="lbl">${RT('از چه کسی / به چه کسی و بابت چه', 'From / to whom, and what for')}</label><input name="description" class="input" maxlength="200" placeholder="${RT('مثلاً اجاره از آقای رضایی', 'e.g. Rent from Mr Smith')}"></div>
+    <div><label class="lbl">${t('category')}</label><select name="category" class="input"></select></div>
+    <div><label class="lbl">${t('amount')}</label><input name="amount" class="input" inputmode="decimal" dir="ltr"></div>
+    <div><label class="lbl">${t('account')}</label><select name="account_id" class="input">${accOptions(accs)}</select></div>
+    <div><label class="lbl">${RT('تاریخ نوبت بعدی (هر ماه همین روز)', 'Next date (repeats monthly on this day)')}</label>${dateField('rd', todayISO())}</div>
+    <select name="mode" class="input"><option value="auto">${RT('خودکار ثبت شود', 'Record automatically')}</option><option value="ask">${RT('اول از من بپرس', 'Ask me first')}</option></select>
+    <div class="mf"><button type="button" class="btn" id="rc">${t('cancel')}</button><button class="btn btn-grad">${t('save')}</button></div></form>`);
+  initDates(m); const f = m.querySelector('#rf');
+  const cats = () => { f.category.innerHTML = (f.type.value === 'income' ? INC_CATS : EXP_CATS).map(c => `<option value="${c}">${esc(catName(c))}</option>`).join(''); f.category.value = f.type.value === 'income' ? 'rent_income' : 'rent'; };
+  cats(); f.type.onchange = cats; f.amount.oninput = () => fmtAmtInput(f.amount); m.querySelector('#rc').onclick = () => m.remove();
+  f.onsubmit = async e => { e.preventDefault(); const body = Object.fromEntries(new FormData(f)); body.amount = parseAmt(body.amount); body.next = readDate(m.querySelector('#rd'));
+    if (!(body.amount > 0) || !body.next) return toast(t(body.next ? 'err_amount' : 'err_date'));
+    try { await api('/recurring', { method: 'POST', body }); await api('/recurring/run'); m.remove(); toast(t('saved')); done(); } catch (er) { toast(t('err_' + er.message)); } };
+}

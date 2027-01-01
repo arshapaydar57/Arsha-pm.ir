@@ -1,5 +1,5 @@
 /* NEXORA service worker: network first, cached copy when offline */
-const C = 'nexora-v1';
+const C = 'nexora-v3';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k)))).then(() => clients.claim())));
 self.addEventListener('fetch', e => {

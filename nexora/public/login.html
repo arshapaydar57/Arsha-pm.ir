@@ -21,6 +21,6 @@ f.onsubmit = async e => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(b.email)) return show('email', t('err_email'));
   if (!b.password) return show('password', t('err_req'));
   try { await api('/auth/login', { method: 'POST', body: b }); location.href = 'dashboard.html'; }
-  catch (er) { show('password', t('err_' + er.message)); }
+  catch (er) { show(er.message === 'no_account' ? 'email' : 'password', t('err_' + er.message)); }
 };
 </script></body></html>

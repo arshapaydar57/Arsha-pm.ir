@@ -8,7 +8,7 @@
   m.innerHTML = `<header class="page-h in"><div><p class="muted">${t('welcome')} · ${fmtDate(todayISO())}</p><h1>${esc(user.name)}</h1></div>
       <div class="actions"><button id="hide" class="btn btn-icon" aria-label="Hide amounts">${ico('eye')}</button><select id="cg" class="input sel" aria-label="${t('currency')}" style="${grps.length > 1 ? '' : 'display:none'}">${grps.map(g => `<option value="${g}" ${g === g0 ? 'selected' : ''}>${gLabel(g)}</option>`).join('')}</select><select id="acc" class="input sel">${accOptions(accs.filter(a => grp(a.currency) === g0), true)}</select><button id="add" class="btn btn-grad hm">${ico('plus')}${t('add_btn')}</button></div></header>
     <section class="hero in" style="--i:1"><div style="position:relative"><p class="muted" style="margin:0">${t('balance')}</p><p class="big" id="bal">…</p></div><div dir="ltr" id="sp" style="position:relative"></div></section>
-    <div id="alerts" class="alerts"></div><div id="strip" class="strip"></div><div id="onb"></div>
+    <div id="due" class="alerts"></div><div id="alerts" class="alerts"></div><div id="strip" class="strip"></div><div id="onb"></div>
     <div id="kpi" class="grid3"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>
     <div class="charts"><div class="glass card in" style="--i:3"><h2>${t('trend')}<small>${t('trend_sub')}</small></h2><div style="height:260px"><canvas id="c1"></canvas></div></div>
       <div class="glass card in" style="--i:4"><h2>${t('by_cat')}</h2><div style="height:260px"><canvas id="c2"></canvas></div><p id="topc" class="muted" style="text-align:center;margin:.8rem 0 0;font-size:.85rem"></p><p id="nd" class="muted hidden" style="text-align:center">${t('no_data')}</p></div></div>
@@ -28,6 +28,9 @@
     document.getElementById('kpi').innerHTML = K(2, 'down', 'i', t('income_m'), money(inc, s.currency), inc, dl(inc, prev.income, true)) + K(3, 'up', 'e', t('expense_m'), money(exp, s.currency), exp, dl(exp, prev.expense, false)) + K(4, 'pct', 's', t('savings'), L === 'fa' ? rate.replace(/\d+/, q => num(q)) : rate);
     document.querySelectorAll('.kv[data-n]').forEach(e => countTo(e, +e.dataset.n, x => money(Math.round(x), e.dataset.c)));
     document.getElementById('strip').innerHTML = s.accounts.length > 1 ? s.accounts.map(a => `<button class="acard glass ${a.id == acc ? 'on' : ''}" data-a="${a.id}"><span class="muted">${esc(a.name)}</span><b class="num">${money(a.balance, a.currency)}</b></button>`).join('') : '';
+    const { due } = await api('/recurring'), dueBox = document.getElementById('due');
+    dueBox.innerHTML = due.map(r => `<div class="alert">${ico('swap', 16)}<span>${esc(r.description || catName(r.category))} · ${money(r.amount, (accs.find(a => a.id == r.account_id) || {}).currency)} · ${fmtDate(r.next)}</span><button class="btn btn-sm btn-grad" data-r="${r.id}/ok">${RT('ثبت شود', 'Record')}</button><button class="btn btn-sm" data-r="${r.id}/skip">${RT('این ماه نه', 'Skip')}</button></div>`).join('');
+    dueBox.onclick = async e => { const b = e.target.closest('[data-r]'); if (b) { b.disabled = true; await api('/recurring/' + b.dataset.r, { method: 'POST' }); load(); } };
     const bd = (await api('/budgets')).budgets.filter(b => b.spent / b.limit >= .8).sort((a, b) => b.spent / b.limit - a.spent / a.limit);   // budget alerts at 80% and 100%
     document.getElementById('alerts').innerHTML = bd.map(b => { const q = Math.round(b.spent / b.limit * 100); return `<a href="budgets.html" class="alert ${q >= 100 ? 'bad' : ''}">${ico('target', 16)}<span>${esc(catName(b.category))} · ${num(q)}% ${t('used')}</span></a>`; }).join('');
     const tc = s.categories[0], tot = s.categories.reduce((q, c) => q + c.total, 0);

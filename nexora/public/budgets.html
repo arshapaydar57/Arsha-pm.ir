@@ -6,7 +6,8 @@
   await guard(); const m = shell('plan'), $ = id => document.getElementById(id);
   m.innerHTML = `<header class="page-h in"><div><p class="muted">${fmtDate(todayISO())}</p><h1>${t('plan')}</h1></div></header>
     <section class="in" style="--i:1"><h2 class="sec">${t('budgets')}<button id="ab" class="btn btn-sm">${ico('plus', 16)}${t('add_budget')}</button></h2><div id="bl" class="cards"></div></section>
-    <section class="in" style="--i:2"><h2 class="sec">${t('goals')}<button id="ag" class="btn btn-sm">${ico('plus', 16)}${t('new_goal')}</button></h2><div id="gl" class="cards"></div></section>`;
+    <section class="in" style="--i:2"><h2 class="sec">${t('goals')}<button id="ag" class="btn btn-sm">${ico('plus', 16)}${t('new_goal')}</button></h2><div id="gl" class="cards"></div></section>
+    <section class="in" style="--i:3"><h2 class="sec">${RT('تراکنش‌های تکراری', 'Recurring')}<button id="ar" class="btn btn-sm">${ico('plus', 16)}${RT('افزودن', 'Add')}</button></h2><div id="rl" class="cards"></div></section>`;
   let B = [], G = [];
   const empty = (txt, ic) => `<div class="glass empty" style="grid-column:1/-1"><span class="kico i">${ico(ic, 24)}</span><p style="margin:0">${txt}</p></div>`;
   async function load() {
@@ -22,11 +23,16 @@
       return `<div class="glass pc in" style="--i:${i}"><div class="top"><b>${esc(g.name)}</b><span class="chip">${num(Math.min(Math.round(q * 100), 100))}%</span></div><div class="pbar ${done ? 'done' : ''}"><i data-w="${Math.min(q * 100, 100)}"></i></div>
         <p class="muted" style="font-size:.85rem">${money(g.saved, g.currency)} / ${money(g.target, g.currency)}</p>${need ? `<p style="font-size:.85rem">${need}</p>` : ''}
         <div class="row"><button class="btn btn-sm btn-grad" data-fg="${g.id}">${t('add_funds')}</button><button class="btn btn-sm" data-dg="${g.id}">${t('delete')}</button></div></div>`; }).join('') : empty(t('no_goals'), 'wallet');
+    const R = (await api('/recurring')).items;
+    $('rl').innerHTML = R.length ? R.map(r => `<div class="glass pc"><div class="top"><b>${esc(r.description || catName(r.category))}</b><span class="chip">${r.mode === 'auto' ? RT('خودکار', 'Auto') : RT('با تأیید', 'Ask')}</span></div><p class="${r.type === 'income' ? 'inc' : 'exp'}">${money(r.amount, ((accs.find(a => a.id == r.account_id)) || {}).currency)}</p><p class="muted" style="font-size:.85rem">${RT('نوبت بعد', 'Next')}: ${fmtDate(r.next)}</p><div class="row"><button class="btn btn-sm" data-dr="${r.id}">${t('delete')}</button></div></div>`).join('') : empty(RT('هنوز تراکنش تکراری ندارید.', 'No recurring transactions yet.'), 'swap');
     requestAnimationFrame(() => requestAnimationFrame(() => document.querySelectorAll('.pbar i').forEach(i => { i.style.width = i.dataset.w + '%'; })));   // bars grow after render
   }
   window.refresh = load;
+  const accs = (await api('/accounts')).accounts; $('ar').onclick = () => recModal(accs, load);
   $('ab').onclick = () => budgetModal(null, load); $('ag').onclick = () => goalModal(load);
   m.onclick = async e => {
+    const dr = e.target.closest('[data-dr]');
+    if (dr && confirm(t('confirm_del'))) { await api('/recurring/' + dr.dataset.dr, { method: 'DELETE' }); toast(t('deleted')); load(); }
     const eb = e.target.closest('[data-eb]'), db = e.target.closest('[data-db]'), fg = e.target.closest('[data-fg]'), dg = e.target.closest('[data-dg]');
     if (eb) budgetModal(B.find(b => b.id == eb.dataset.eb), load);
     if (db && confirm(t('confirm_del'))) { await api('/budgets/' + db.dataset.db, { method: 'DELETE' }); toast(t('deleted')); load(); }
